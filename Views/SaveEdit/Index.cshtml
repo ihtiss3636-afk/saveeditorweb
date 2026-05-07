@@ -1,0 +1,256 @@
+@{
+    Layout = null;
+    var sessionId = ViewBag.SessionId as string ?? "";
+    var fileName  = ViewBag.FileName  as string ?? "save";
+}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Save Editor</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/3.4.1/css/bootstrap.min.css"/>
+<style>
+body { background:#1a1a2e; color:#e0e0e0; font-family:Arial,sans-serif; }
+.navbar { background:#16213e; border:none; }
+.navbar-brand { color:#00d4ff!important; font-weight:700; }
+.editor-box { background:#16213e; border-radius:8px; padding:24px; margin-top:20px; }
+.js-record-row { color:#ccc; margin-bottom:6px; }
+.js-number-value { color:#00ff88; font-weight:700; background:none; border:none; cursor:pointer; font-size:14px; }
+.js-string-value { color:#ffaa00; font-weight:700; background:none; border:none; cursor:pointer; font-size:14px; }
+.js-bool-value   { color:#ff6ec7; font-weight:700; background:none; border:none; cursor:pointer; font-size:14px; }
+.form-control { background:#0f3460; border-color:#00d4ff; color:#fff; }
+.btn-primary { background:#00d4ff; border-color:#00d4ff; color:#000; font-weight:700; }
+.btn-primary:hover { background:#00b8d9; }
+.alert-info { background:#0f3460; border-color:#00d4ff; color:#ccc; }
+.alert-warning { background:#2d1b00; border-color:#ff8c00; color:#ffcc80; }
+select.form-control option { background:#0f3460; }
+</style>
+</head>
+<body>
+<nav class="navbar navbar-default">
+  <div class="container">
+    <div class="navbar-header">
+      <a class="navbar-brand" href="/">🎮 Save Editor</a>
+    </div>
+  </div>
+</nav>
+
+<div class="container">
+  <div class="editor-box">
+    <div id="editorRoot">
+      <h4>@fileName</h4>
+      <hr/>
+      <div class="js-load-status alert alert-info">Loading data...</div>
+      <div class="js-editor-ui" style="display:none;">
+        <div class="form-group row">
+          <div class="col-xs-12 col-md-3">
+            <select id="kindFilter" class="form-control">
+              <option value="number">Numbers</option>
+              <option value="boolean">Booleans</option>
+              <option value="string">Strings</option>
+              <option value="all">ALL</option>
+            </select>
+          </div>
+          <div class="col-xs-12 col-md-4">
+            <input type="text" id="searchBox" class="form-control" placeholder="Search..."/>
+          </div>
+          <div class="col-xs-12 col-md-2">
+            <button class="btn btn-primary js-prev">«</button>
+            <span id="pagerInfo" class="btn btn-default disabled">...</span>
+            <button class="btn btn-primary js-next">»</button>
+          </div>
+        </div>
+        <div id="recordList" style="min-height:300px;"></div>
+        <hr/>
+        <div class="form-group">
+          <button id="downloadBtn" class="btn btn-primary" disabled>
+            Download @fileName
+          </button>
+          <span id="saveStatus" class="help-block" style="color:#aaa;">No changes.</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/1.12.4/jquery.min.js"></script>
+<script>
+(function(){
+  var sessionId   = "@sessionId";
+  var fileName    = "@fileName";
+  var payloadUrl  = "/DownloadJson/" + sessionId;
+  var payload     = null;
+  var names       = [];
+  var records     = [];
+  var dirtyMap    = {};
+  var currentPage = 1;
+  var pageSize    = 100;
+  var selectedKind = "number";
+  var currentQuery = "";
+
+  function getEffective(r){
+    var p=getPath(r);
+    return dirtyMap.hasOwnProperty(p)?dirtyMap[p]:r.val;
+  }
+
+  function getPath(r){
+    return "/" + r.segs.map(function(s){
+        return s < 0 ? String(-s-1) : (names[s] !== undefined ? names[s] : String(s));
+    }).join("/");
+}
+
+  function getName(idx){
+    return (names[idx]!==undefined)?names[idx]:("f"+idx);
+  }
+
+  function buildRecords(raw){
+    var result=[];
+    (raw||[]).forEach(function(row){
+      if(!Array.isArray(row)||row.length<2)return;
+      var type=row[0], val=row[1];
+      var segs=[];
+      for(var i=2;i<row.length;i++) segs.push(row[i]);
+      var kind = type===1?"number":type===3?"boolean":"string";
+      result.push({type:type,val:val,segs:segs,kind:kind});
+    });
+    return result;
+  }
+
+  function displayPath(r){
+    return r.segs.map(function(s){
+      return (s<0)?"["+ (-s-1) +"]":getName(s);
+    }).join(" > ") || "$";
+  }
+
+  function filtered(){
+    var q=(currentQuery||"").toLowerCase();
+    var kind=selectedKind;
+    return records.filter(function(r){
+      if(kind!=="all"&&r.kind!==kind)return false;
+      if(!q)return true;
+      var path=displayPath(r).toLowerCase();
+      var val=String(getEffective(r)).toLowerCase();
+      return path.indexOf(q)>=0||val.indexOf(q)>=0;
+    });
+  }
+
+  function render(){
+    var rows=filtered();
+    var total=rows.length;
+    var pages=Math.max(1,Math.ceil(total/pageSize));
+    if(currentPage>pages)currentPage=pages;
+    var start=(currentPage-1)*pageSize;
+    var visible=rows.slice(start,start+pageSize);
+    $("#pagerInfo").text(currentPage+"/"+pages);
+    $(".js-prev").prop("disabled",currentPage<=1);
+    $(".js-next").prop("disabled",currentPage>=pages);
+
+    if(!total){
+      $("#recordList").html('<p style="color:#ff6060;text-align:right;">No records found.</p>');
+      return;
+    }
+
+    var html="";
+    visible.forEach(function(r,i){
+      var eff=getEffective(r);
+      var path=displayPath(r);
+      var cls=r.kind==="number"?"js-number-value":r.kind==="boolean"?"js-bool-value":"js-string-value";
+      var display=r.kind==="string"?'"'+String(eff).substring(0,60)+'"':String(eff);
+      html+='<div class="js-record-row" style="text-align:right;margin-bottom:6px;">';
+      html+='<span>'+escHtml(path)+'</span> ';
+      html+='<button class="'+cls+'" data-path="'+escHtml(getPath(r))+'">'+escHtml(display)+'</button>';
+      html+='</div>';
+    });
+    $("#recordList").html(html);
+  }
+
+  function escHtml(s){
+    return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  }
+
+  function setDirty(r,val){
+    var p=getPath(r);
+    if(String(r.val)===String(val)){delete dirtyMap[p];}
+    else{dirtyMap[p]=val;}
+    updateStatus();
+    render();
+  }
+
+  function updateStatus(){
+    var count=Object.keys(dirtyMap).length;
+    $("#downloadBtn").prop("disabled",count===0);
+    $("#saveStatus").text(count===0?"No changes.":"Changes: "+count);
+  }
+
+  var recordMap={};
+  function buildMap(){
+    recordMap={};
+    records.forEach(function(r){ recordMap[getPath(r)]=r; });
+  }
+
+  $("#recordList").on("click",".js-number-value",function(){
+    var r=recordMap[$(this).data("path")];
+    if(!r)return;
+    var v=window.prompt("Enter new value:",String(getEffective(r)));
+    if(v===null)return;
+    var n=parseFloat(v);
+    if(isNaN(n)){alert("Invalid number.");return;}
+    setDirty(r,n);
+  });
+
+  $("#recordList").on("click",".js-bool-value",function(){
+    var r=recordMap[$(this).data("path")];
+    if(!r)return;
+    setDirty(r,getEffective(r)?0:1);
+  });
+
+  $("#recordList").on("click",".js-string-value",function(){
+    var r=recordMap[$(this).data("path")];
+    if(!r)return;
+    var v=window.prompt("Enter new value:",String(getEffective(r)));
+    if(v===null)return;
+    setDirty(r,v);
+  });
+
+  $("#kindFilter").on("change",function(){
+    selectedKind=$(this).val();
+    currentPage=1;
+    render();
+  });
+
+  $("#searchBox").on("input",function(){
+    currentQuery=$(this).val();
+    currentPage=1;
+    render();
+  });
+
+  $(".js-prev").on("click",function(){ currentPage--; render(); });
+  $(".js-next").on("click",function(){ currentPage++; render(); });
+
+  $("#downloadBtn").on("click",function(){
+    var patch=[];
+    Object.keys(dirtyMap).forEach(function(k){ patch.push({path:k,value:dirtyMap[k]}); });
+    var form=$("<form>",{method:"POST",action:"/JsonSave"});
+    form.append($("<input>",{type:"hidden",name:"SaveFileId",value:sessionId}));
+    form.append($("<input>",{type:"hidden",name:"PatchJson",value:JSON.stringify(patch)}));
+    $("body").append(form);
+    form.submit();
+  });
+
+  $.ajax({
+    url:payloadUrl, type:"GET", dataType:"json", cache:false
+  }).done(function(data){
+    names=data.names||[];
+    records=buildRecords(data.data);
+    buildMap();
+    $(".js-load-status").hide();
+    $(".js-editor-ui").show();
+    render();
+  }).fail(function(){
+    $(".js-load-status").removeClass("alert-info").addClass("alert-warning").text("Failed to load save data.");
+  });
+})();
+</script>
+</body>
+</html>
