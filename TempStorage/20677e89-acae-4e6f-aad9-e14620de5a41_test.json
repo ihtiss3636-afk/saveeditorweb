@@ -1,9 +1,0 @@
-{
-  "name": "Test Game",
-  "level": 5,
-  "gold": 99,
-  "inventory": [
-    "sword",
-    "potion"
-  ]
-}
